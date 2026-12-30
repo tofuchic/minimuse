@@ -1,9 +1,9 @@
-## Agent skills
+## エージェントスキル
 
-### Issue tracker
+### Issue トラッカー
 
-Issues and specs live in this repository's GitHub Issues; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issue と仕様は、このリポジトリの GitHub Issues で管理します。すべての操作に `gh` CLI を使用してください。詳細は `docs/agents/issue-tracker.md` を参照してください。
 
-### Domain docs
+### ドメイン文書
 
-Use the single-context domain docs at the repository root. See `docs/agents/domain.md`.
+リポジトリルートに置く単一コンテキスト形式のドメイン文書を使用してください。詳細は `docs/agents/domain.md` を参照してください。

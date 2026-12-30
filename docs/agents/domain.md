@@ -1,20 +1,20 @@
-# Domain Docs
+# ドメイン文書
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+コードベースを調査する際に、エンジニアリングスキルがこのリポジトリのドメイン文書をどのように参照するかを定めます。
 
-## Before exploring, read these
+## 調査前に読むファイル
 
-- **`GLOSSARY.md`** at the repo root, or
-- **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+- リポジトリルートの **`GLOSSARY.md`**、または
+- ルートに **`GLOSSARY-MAP.md`** がある場合はそのファイル。各コンテキストの `GLOSSARY.md` への案内が記載されています。調査対象に関係するものを読んでください。
+- **`docs/adr/`**: 作業対象に関係する ADR を読んでください。複数コンテキストのリポジトリでは、コンテキスト固有の判断を記録した `src/<context>/docs/adr/` も確認してください。
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+これらのファイルが存在しない場合は、そのまま作業を続けてください。不在を指摘したり、先回りして作成を提案したりしないでください。`/grill-with-docs` および `/improve-codebase-architecture` から利用される `/domain-modeling` スキルが、用語や判断が実際に確定した段階で必要に応じて作成します。
 
-## File structure
+## ファイル構成
 
-Single-context repo (most repos):
+単一コンテキストのリポジトリ（多くのリポジトリで採用される形式）:
 
-```
+```text
 /
 ├── GLOSSARY.md
 ├── docs/adr/
@@ -23,29 +23,29 @@ Single-context repo (most repos):
 └── src/
 ```
 
-Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
+複数コンテキストのリポジトリ（ルートに `GLOSSARY-MAP.md` がある形式）:
 
-```
+```text
 /
 ├── GLOSSARY-MAP.md
-├── docs/adr/                          ← system-wide decisions
+├── docs/adr/                         ← システム全体に関する判断
 └── src/
     ├── ordering/
     │   ├── GLOSSARY.md
-    │   └── docs/adr/                  ← context-specific decisions
+    │   └── docs/adr/                 ← コンテキスト固有の判断
     └── billing/
         ├── GLOSSARY.md
         └── docs/adr/
 ```
 
-## Use the glossary's vocabulary
+## 用語集の語彙に合わせる
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+Issue のタイトル、リファクタリングの提案、仮説、テスト名などでドメイン概念を表すときは、`GLOSSARY.md` で定義された用語を使ってください。用語集で避けるよう明記された類義語に置き換えないでください。
 
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+必要な概念が用語集にない場合は、プロジェクトで使われていない用語を持ち込もうとしていないか再検討してください。実際に用語の不足がある場合は、`/domain-modeling` で扱う課題として記録してください。
 
-## Flag ADR conflicts
+## ADR との矛盾を明示する
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+出力が既存の ADR と矛盾する場合、黙って上書きせず、矛盾を明示してください。
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _ADR-0007（注文のイベントソーシング）と矛盾しますが、再検討する価値がある理由は…_
