@@ -1,0 +1,13 @@
+{
+  "name": "minimuse-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimuse用の常駐エージェント。Ollamaの前段に立ち、チャット履歴をこのPCのSQLiteに保存します。",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.mjs"
+  }
+}

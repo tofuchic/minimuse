@@ -5,16 +5,21 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import useSWR from "swr";
 import { Button } from "@/components/ui/button";
-import { ollama, type OllamaModel } from "@/lib/ollama";
-import { useDefaultModel, useEndpoint } from "@/lib/settings";
-import { useConnection, useModels, useRunningModels } from "@/lib/use-ollama";
+import { agentRequest, agentStream } from "@/lib/agent-client";
+import type { ModelDetails, OllamaModel, PullProgress } from "@/lib/agent-types";
+import {
+  connectionProblem,
+  useAgentStatus,
+  useDefaultModel,
+  useModels,
+  useRunningModels,
+} from "@/lib/use-agent";
 import { formatBytes, formatDate, isAbortError } from "@/lib/utils";
 
 interface PullState {
   model: string;
   status: string;
   percent: number | null;
-  error?: string;
 }
 
 function compareVersions(a: string, b: string) {
@@ -41,17 +46,19 @@ function useLatestOllama() {
 }
 
 function ServerVersionCard() {
-  const { version, state } = useConnection();
+  const { ollamaVersion, state } = useAgentStatus();
   const { data: latest, error, isLoading } = useLatestOllama();
-  const outdated = version && latest ? compareVersions(version, latest.version) < 0 : false;
+  const outdated = ollamaVersion && latest ? compareVersions(ollamaVersion, latest.version) < 0 : false;
 
   return (
     <section className="rounded-lg border border-border bg-card p-4">
-      <h2 className="text-sm font-semibold">Ollama本体のバージョン</h2>
+      <h2 className="text-sm font-semibold">Mac miniのOllamaのバージョン</h2>
       <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">
         <div>
           <dt className="text-xs text-muted-foreground">インストール済み</dt>
-          <dd className="font-mono">{version ? `v${version}` : state === "checking" ? "確認中…" : "未接続"}</dd>
+          <dd className="font-mono">
+            {ollamaVersion ? `v${ollamaVersion}` : state === "checking" ? "確認中…" : "未接続"}
+          </dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">最新リリース</dt>
@@ -71,9 +78,9 @@ function ServerVersionCard() {
           >
             リリースノートを見る
           </a>
-          (更新はmacOSのメニューバーのOllamaから行えます)
+          (更新はMac miniのメニューバーのOllamaから行えます)
         </p>
-      ) : version && latest ? (
+      ) : ollamaVersion && latest ? (
         <p className="mt-3 text-sm text-muted-foreground">最新の状態です。</p>
       ) : null}
     </section>
@@ -81,9 +88,15 @@ function ServerVersionCard() {
 }
 
 function ModelDetail({ name }: { name: string }) {
-  const { endpoint } = useEndpoint();
-  const { data, error } = useSWR([endpoint, "show", name] as const, ([url, , model]) =>
-    ollama.show(url, model),
+  const { connection } = useAgentStatus();
+  const { data, error } = useSWR(
+    connection ? ([connection.url, "show", name] as const) : null,
+    () =>
+      agentRequest<ModelDetails>(connection!, "/v1/models/show", {
+        method: "POST",
+        body: { name },
+      }),
+    { shouldRetryOnError: false },
   );
   if (error) return <p className="text-sm text-destructive">詳細を取得できませんでした。</p>;
   if (!data) return <p className="text-sm text-muted-foreground">読み込み中…</p>;
@@ -111,8 +124,7 @@ function ModelDetail({ name }: { name: string }) {
 }
 
 export function ModelsPanel() {
-  const { endpoint } = useEndpoint();
-  const { state } = useConnection();
+  const { connection, state } = useAgentStatus();
   const { models, mutate: refreshModels } = useModels();
   const { running } = useRunningModels();
   const { defaultModel, setDefaultModel } = useDefaultModel();
@@ -124,33 +136,49 @@ export function ModelsPanel() {
 
   async function startPull(model: string) {
     const name = model.trim();
-    if (!name || pull) return;
+    if (!name || pull || !connection) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setActionError(null);
     setPull({ model: name, status: "開始しています", percent: null });
     const layers = new Map<string, { total: number; completed: number }>();
+    let streamError: string | null = null;
     try {
-      for await (const progress of ollama.pull(endpoint, name, controller.signal)) {
-        if (progress.digest && progress.total) {
-          layers.set(progress.digest, {
-            total: progress.total,
-            completed: progress.completed ?? 0,
+      await agentStream(connection, "/v1/models/pull", {
+        method: "POST",
+        body: { name },
+        signal: controller.signal,
+        onEvent: (event, data) => {
+          if (event === "error") {
+            streamError = typeof data.message === "string" ? data.message : "取得に失敗しました。";
+            return;
+          }
+          if (event !== "progress") return;
+          const progress = data as unknown as PullProgress;
+          if (progress.digest && progress.total) {
+            layers.set(progress.digest, {
+              total: progress.total,
+              completed: progress.completed ?? 0,
+            });
+          }
+          let total = 0;
+          let completed = 0;
+          layers.forEach((layer) => {
+            total += layer.total;
+            completed += layer.completed;
           });
-        }
-        let total = 0;
-        let completed = 0;
-        layers.forEach((layer) => {
-          total += layer.total;
-          completed += layer.completed;
-        });
-        setPull({
-          model: name,
-          status: progress.status,
-          percent: total > 0 ? Math.min(100, (completed / total) * 100) : null,
-        });
+          setPull({
+            model: name,
+            status: progress.status,
+            percent: total > 0 ? Math.min(100, (completed / total) * 100) : null,
+          });
+        },
+      });
+      if (streamError) {
+        setActionError(streamError);
+      } else {
+        setPullName("");
       }
-      setPullName("");
       await refreshModels();
     } catch (error) {
       if (!isAbortError(error)) {
@@ -163,22 +191,27 @@ export function ModelsPanel() {
   }
 
   async function remove(model: OllamaModel) {
-    if (!window.confirm(`モデル「${model.name}」をこのPCから削除しますか？`)) return;
+    if (!connection) return;
+    if (!window.confirm(`モデル「${model.name}」をMac miniから削除しますか？`)) return;
     setActionError(null);
     try {
-      await ollama.remove(endpoint, model.name);
+      await agentRequest(connection, "/v1/models/delete", {
+        method: "POST",
+        body: { name: model.name },
+      });
       await refreshModels();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "削除に失敗しました。");
     }
   }
 
-  if (state === "disconnected") {
+  const problem = connectionProblem(state);
+  if (problem) {
     return (
-      <div className="rounded-lg border border-border bg-card p-6 text-sm">
-        <p>Ollamaに接続できないため、モデルを管理できません。</p>
+      <div className="rounded-lg border border-border bg-card p-6 text-sm leading-relaxed">
+        <p>{problem}</p>
         <Link href="/settings" className="mt-2 inline-block text-primary underline underline-offset-2">
-          接続の設定手順を見る
+          接続の設定を見る
         </Link>
       </div>
     );
@@ -223,7 +256,7 @@ export function ModelsPanel() {
           >
             Ollamaライブラリ
           </a>
-          で確認できます。
+          で確認できます。ダウンロードはMac miniで行われ、ブラウザを閉じても進みます。
         </p>
 
         {pull ? (
@@ -292,7 +325,11 @@ export function ModelsPanel() {
                     </span>
                     <div className="ml-auto flex items-center gap-1">
                       {defaultModel !== model.name ? (
-                        <Button variant="ghost" size="sm" onClick={() => void setDefaultModel(model.name)}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void setDefaultModel(model.name)}
+                        >
                           既定にする
                         </Button>
                       ) : null}

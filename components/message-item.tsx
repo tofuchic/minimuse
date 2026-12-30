@@ -3,7 +3,7 @@
 import { Check, Copy, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Markdown } from "@/components/markdown";
-import type { Message } from "@/lib/db";
+import type { Message } from "@/lib/agent-types";
 
 interface MessageItemProps {
   message: Message;

@@ -30,13 +30,17 @@ function Step({ index, title, children }: { index: number; title: string; childr
   );
 }
 
+function Note({ children }: { children: ReactNode }) {
+  return <p className="text-sm leading-relaxed text-muted-foreground">{children}</p>;
+}
+
 export function ConnectionGuide() {
   const origin = useOrigin();
 
   return (
     <ol className="flex flex-col gap-6">
-      <Step index={1} title="Ollamaを起動する">
-        <p className="text-sm text-muted-foreground">
+      <Step index={1} title="Mac miniでOllamaを起動する">
+        <Note>
           <a
             href="https://ollama.com/download"
             target="_blank"
@@ -45,56 +49,54 @@ export function ConnectionGuide() {
           >
             ollama.com
           </a>
-          からインストールして起動します。待ち受けアドレスは初期値のまま(
+          からインストールして起動します。待ち受けは初期値(
           <code className="font-mono text-xs">127.0.0.1:11434</code>
-          )にしてください。同じPCのブラウザ以外からは到達できません。
+          )のままにしてください。Ollamaの設定変更や外部公開は不要です。
+        </Note>
+      </Step>
+
+      <Step index={2} title="Mac miniでエージェントを起動する">
+        <Note>
+          Node.js 22.13以上が必要です。許可するオリジンは、このサイトのものだけを指定します。
+          チャット履歴はMac miniの <code className="font-mono text-xs">~/.minimuse</code> に保存されます。
+        </Note>
+        <CodeBlock
+          code={`git clone https://github.com/tofuchic/minimuse.git\ncd minimuse/agent\nnpm start -- --origin ${origin}`}
+        />
+        <Note>
+          起動すると、ターミナルにペアリングコード(XXXX-XXXX)が表示されます。コードは短時間だけ有効で、一度使うと無効になります。
+        </Note>
+      </Step>
+
+      <Step index={3} title="Tailscaleで、自分の端末からだけ届くようにする">
+        <Note>
+          Mac miniとスマホに同じアカウントでTailscaleを入れ、管理画面でMagicDNSとHTTPS証明書を有効にします。そのうえで、エージェントのポート(初期値8787)をTailnet内にだけ公開します。
+        </Note>
+        <CodeBlock code={`tailscale serve --bg 8787\ntailscale serve status`} />
+        <Note>
+          表示される <code className="font-mono text-xs">https://(Mac miniの名前).(tailnet名).ts.net</code>{" "}
+          が、エージェントのURLです。ルーターのポート開放は不要で、インターネットには公開されません。
+        </Note>
+        <p className="rounded-md border border-warning/50 bg-background p-3 text-sm leading-relaxed">
+          <code className="font-mono text-xs">tailscale funnel</code>{" "}
+          は、インターネットへ公開する機能なので使わないでください。
         </p>
       </Step>
 
-      <Step index={2} title="このサイトからの接続を許可する">
-        <p className="text-sm text-muted-foreground">
-          Ollamaは、許可したオリジンのWebページからだけブラウザ経由のリクエストを受け付けます。
-          許可するのは下記のこのサイトのオリジンだけにしてください。
-        </p>
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-medium">macOS(Ollamaアプリ)</p>
-          <CodeBlock code={`launchctl setenv OLLAMA_ORIGINS "${origin}"`} />
-          <p className="text-xs text-muted-foreground">
-            実行後、メニューバーのOllamaを終了して起動し直します。
-          </p>
-        </div>
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground">
-            ターミナルで起動する場合 / Linux / Windows
-          </summary>
-          <div className="mt-2 flex flex-col gap-2">
-            <p className="text-xs font-medium">ターミナルから起動</p>
-            <CodeBlock code={`OLLAMA_ORIGINS="${origin}" ollama serve`} />
-            <p className="text-xs font-medium">Linux(systemd)</p>
-            <CodeBlock
-              code={`sudo systemctl edit ollama\n# 開いたエディタに追記\n[Service]\nEnvironment="OLLAMA_ORIGINS=${origin}"\n\nsudo systemctl restart ollama`}
-            />
-            <p className="text-xs text-muted-foreground">
-              Windowsは、環境変数 OLLAMA_ORIGINS にこのオリジンを設定してOllamaを再起動します。
-            </p>
-          </div>
-        </details>
+      <Step index={4} title="スマホやPCのブラウザでペアリングする">
+        <Note>
+          使うときは、端末のTailscaleをONにして、他のVPN(AdGuard VPNなど)をOFFにします。iOSとAndroidでは、同時に有効にできるVPNが1つだけのためです。
+          このページを開き、エージェントのURLとペアリングコードを入力します。
+        </Note>
+        <Note>
+          ブラウザによっては、初回に「ローカルネットワーク上のデバイスへのアクセス」の許可を求められることがあります。その場合は許可してください。
+        </Note>
       </Step>
 
-      <Step index={3} title="ブラウザの許可を確認する">
-        <p className="text-sm text-muted-foreground">
-          Chrome / Edge では、初回接続時に「ローカルネットワーク上のデバイスへのアクセス」を求められることがあります。許可してください。
-          SafariはHTTPSページからの<code className="font-mono text-xs">http://localhost</code>
-          接続をブロックする場合があるため、Chrome・Edge・Firefox・Braveを推奨します。
-        </p>
-      </Step>
-
-      <Step index={4} title="別のPCから使う場合(上級)">
-        <p className="text-sm text-muted-foreground">
-          <code className="font-mono text-xs">OLLAMA_HOST=0.0.0.0</code>
-          でLAN全体へ公開したり、ルーターでポートを開放したりしないでください。認証のないOllamaが第三者から操作できる状態になります。
-          Mac miniを別のPCから使う場合は、Tailscaleなどの閉じたネットワーク経由で、HTTPSのURLを下の「エンドポイント」に設定する構成を推奨します。
-        </p>
+      <Step index={5} title="接続を解除したいとき">
+        <Note>
+          「接続とデータ」の接続済み端末から、端末ごとに登録を削除できます。削除した端末のトークンは、その場で使えなくなります。端末をなくしたときも、別の端末から同じ操作をしてください。
+        </Note>
       </Step>
     </ol>
   );

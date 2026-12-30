@@ -2,6 +2,7 @@
 
 import { Menu, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { ConnectionGate } from "@/components/connection-gate";
 import { Sidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 
@@ -49,7 +50,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Button>
           <span className="font-semibold tracking-tight">Minimuse</span>
         </header>
-        <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <ConnectionGate>{children}</ConnectionGate>
+        </main>
       </div>
     </div>
   );

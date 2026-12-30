@@ -5,11 +5,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ChatComposer } from "@/components/chat-composer";
 import { ModelSelect } from "@/components/model-select";
-import { sendMessage } from "@/lib/chat-engine";
-import { createConversation } from "@/lib/db";
-import { useDefaultModel, useEndpoint } from "@/lib/settings";
-import { useConnection, useModels } from "@/lib/use-ollama";
-import { newId } from "@/lib/utils";
+import { createConversation, deleteConversation, sendMessage } from "@/lib/chat-engine";
+import { connectionProblem, useAgentStatus, useDefaultModel, useModels } from "@/lib/use-agent";
 
 const STARTERS = [
   "今週のタスクを整理するための質問をしてください",
@@ -19,34 +16,39 @@ const STARTERS = [
 
 export function NewChat() {
   const router = useRouter();
-  const { endpoint } = useEndpoint();
-  const { state } = useConnection();
+  const { connection, state } = useAgentStatus();
   const { models } = useModels();
   const { defaultModel, setDefaultModel } = useDefaultModel();
   const [picked, setPicked] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const installedNames = models.map((model) => model.name);
-  const fallback = installedNames.includes(defaultModel)
-    ? defaultModel
-    : (installedNames[0] ?? "");
+  const fallback = installedNames.includes(defaultModel) ? defaultModel : (installedNames[0] ?? "");
   const model = picked ?? fallback;
 
+  const problem = connectionProblem(state);
   const disabledReason =
-    state === "disconnected"
-      ? "Ollamaに接続できません。「接続とデータ」で設定を確認してください。"
-      : !model
-        ? "利用できるモデルがありません。「モデル管理」で取得してください。"
-        : null;
+    problem ?? (!model ? "利用できるモデルがありません。「モデル管理」で取得してください。" : null);
 
   async function handleSend() {
     const text = draft.trim();
-    if (!text || !model) return;
-    const id = newId();
-    await createConversation({ id, model });
-    await setDefaultModel(model);
-    void sendMessage({ conversationId: id, text, endpoint });
-    router.push(`/chat/${id}`);
+    if (!text || !model || !connection || sending) return;
+    setSending(true);
+    setError(null);
+    let createdId: string | null = null;
+    try {
+      const conversation = await createConversation(connection, model);
+      createdId = conversation.id;
+      await sendMessage(connection, conversation.id, text);
+      void setDefaultModel(model).catch(() => {});
+      router.push(`/chat/${conversation.id}`);
+    } catch (caught) {
+      if (createdId) await deleteConversation(connection, createdId).catch(() => {});
+      setError(caught instanceof Error ? caught.message : "送信に失敗しました。");
+      setSending(false);
+    }
   }
 
   return (
@@ -54,18 +56,18 @@ export function NewChat() {
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 py-10">
         <div className="flex flex-col gap-2">
           <h1 className="text-2xl font-semibold tracking-tight text-balance">
-            あなたのPCの中だけで動くチャット
+            あなたのMac miniの中だけで動くチャット
           </h1>
           <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
-            このページはVercelから配信されるただの画面です。会話もモデルへの問い合わせも、すべてあなたのブラウザと手元のOllamaの間で完結します。
+            このページはVercelから配信されるただの画面です。会話の保存もモデルへの問い合わせも、Tailscaleの閉じたネットワークの先にある、あなたのMac miniの中で完結します。
           </p>
         </div>
 
-        {state === "disconnected" ? (
-          <div role="status" className="rounded-md border border-warning/50 bg-card p-3 text-sm">
-            Ollamaに接続できていません。
+        {problem && state !== "unconfigured" ? (
+          <div role="status" className="rounded-md border border-warning/50 bg-card p-3 text-sm leading-relaxed">
+            {problem}
             <Link href="/settings" className="ml-1 text-primary underline underline-offset-2">
-              接続の設定手順を見る
+              接続の設定を見る
             </Link>
           </div>
         ) : null}
@@ -87,12 +89,19 @@ export function NewChat() {
             </li>
           ))}
         </ul>
+
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
       </div>
       <ChatComposer
         value={draft}
         onChange={setDraft}
-        onSend={handleSend}
+        onSend={() => void handleSend()}
         disabledReason={disabledReason}
+        generating={false}
       />
     </div>
   );

@@ -1,20 +1,31 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import {
-  DEFAULT_CONVERSATION_TITLE,
-  db,
-  monotonicNow,
-  type MessageStats,
-} from "@/lib/db";
-import { ollama, OllamaError, type ChatRequestMessage } from "@/lib/ollama";
-import { isAbortError, newId } from "@/lib/utils";
+import { mutate } from "swr";
+import { agentRequest, agentStream, AgentError, type Connection } from "@/lib/agent-client";
+import type { Conversation, ConversationDetail, Message } from "@/lib/agent-types";
+import { isAbortError } from "@/lib/utils";
 
-const active = new Map<string, AbortController>();
+// 生成はMac mini上のエージェントが行い、結果はエージェントのDBに保存される。
+// ここでは進行中の生成の「途中経過」だけをメモリに持ち、画面へ流す。
+export interface LiveRun {
+  messageId: string;
+  content: string;
+  thinking: string;
+}
+
+const liveRuns = new Map<string, LiveRun>();
+const controllers = new Map<string, AbortController>();
 const listeners = new Set<() => void>();
 
 function emit() {
   listeners.forEach((listener) => listener());
+}
+
+function setLive(conversationId: string, run: LiveRun | undefined) {
+  if (run) liveRuns.set(conversationId, run);
+  else liveRuns.delete(conversationId);
+  emit();
 }
 
 function subscribe(listener: () => void) {
@@ -24,185 +35,187 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function isGenerating(conversationId: string) {
-  return active.has(conversationId);
-}
-
-export function useIsGenerating(conversationId: string) {
+export function useLiveRun(conversationId: string): LiveRun | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => active.has(conversationId),
-    () => false,
+    () => liveRuns.get(conversationId),
+    () => undefined,
   );
 }
 
-export function stopGeneration(conversationId: string) {
-  active.get(conversationId)?.abort();
-}
+const listKey = (url: string) => [url, "/v1/conversations"] as const;
+const detailKey = (url: string, id: string) =>
+  [url, `/v1/conversations/${encodeURIComponent(id)}`] as const;
 
-const FLUSH_INTERVAL_MS = 80;
-
-async function runCompletion(conversationId: string, endpoint: string) {
-  if (active.has(conversationId)) return;
-  // 非同期処理に入る前に同期的に確保し、二重実行と孤立メッセージ判定の競合を防ぐ
-  const controller = new AbortController();
-  active.set(conversationId, controller);
-  emit();
-
-  let content = "";
-  let thinking = "";
-  let lastFlush = 0;
-  let stats: MessageStats | undefined;
-  let assistantId: string | null = null;
-
-  const flush = () => {
-    lastFlush = performance.now();
-    return db.messages.update(assistantId!, {
-      content,
-      thinking: thinking || undefined,
-    });
-  };
-
-  try {
-    const conversation = await db.conversations.get(conversationId);
-    if (!conversation) return;
-
-    const history = await db.messages
-      .where("conversationId")
-      .equals(conversationId)
-      .sortBy("createdAt");
-
-    const payload: ChatRequestMessage[] = [];
-    if (conversation.systemPrompt.trim()) {
-      payload.push({ role: "system", content: conversation.systemPrompt });
-    }
-    for (const message of history) {
-      if (message.status === "error" || !message.content) continue;
-      payload.push({ role: message.role, content: message.content });
-    }
-
-    assistantId = newId();
-    const startedAt = performance.now();
-    await db.messages.add({
-      id: assistantId,
-      conversationId,
-      role: "assistant",
-      content: "",
-      model: conversation.model,
-      status: "streaming",
-      createdAt: monotonicNow(),
-    });
-
-    for await (const chunk of ollama.chat(
-      endpoint,
-      conversation.model,
-      payload,
-      controller.signal,
-    )) {
-      content += chunk.message?.content ?? "";
-      thinking += chunk.message?.thinking ?? "";
-      if (chunk.done) {
-        const evalCount = chunk.eval_count ?? 0;
-        const evalSeconds = (chunk.eval_duration ?? 0) / 1e9;
-        stats = {
-          evalCount,
-          tokensPerSecond: evalSeconds > 0 ? evalCount / evalSeconds : 0,
-          totalMs: Math.round(performance.now() - startedAt),
-        };
-      } else if (performance.now() - lastFlush > FLUSH_INTERVAL_MS) {
-        await flush();
-      }
-    }
-    await db.messages.update(assistantId, {
-      content,
-      thinking: thinking || undefined,
-      status: "done",
-      stats,
-    });
-  } catch (error) {
-    if (isAbortError(error)) {
-      if (assistantId) {
-        await db.messages.update(assistantId, {
-          content,
-          thinking: thinking || undefined,
-          status: "stopped",
-        });
-      }
-    } else {
-      const message =
-        error instanceof OllamaError
-          ? error.kind === "network"
-            ? "Ollamaに接続できませんでした。接続状態を確認してください。"
-            : error.message
-          : "予期しないエラーが発生しました。";
-      if (assistantId) {
-        await db.messages.update(assistantId, {
-          content,
-          thinking: thinking || undefined,
-          status: "error",
-          errorMessage: message,
-        });
-      } else {
-        await db.messages.add({
-          id: newId(),
-          conversationId,
-          role: "assistant",
-          content: "",
-          status: "error",
-          errorMessage: message,
-          createdAt: monotonicNow(),
-        });
-      }
-    }
-  } finally {
-    active.delete(conversationId);
-    emit();
-    await db.conversations.update(conversationId, { updatedAt: monotonicNow() });
-  }
-}
-
-export async function sendMessage(input: {
-  conversationId: string;
-  text: string;
-  endpoint: string;
-}) {
-  const text = input.text.trim();
-  if (!text || active.has(input.conversationId)) return;
-
-  await db.messages.add({
-    id: newId(),
-    conversationId: input.conversationId,
-    role: "user",
-    content: text,
-    createdAt: monotonicNow(),
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
   });
+}
 
-  const conversation = await db.conversations.get(input.conversationId);
-  if (conversation?.title === DEFAULT_CONVERSATION_TITLE) {
-    const title = text.replace(/\s+/g, " ").slice(0, 32);
-    await db.conversations.update(input.conversationId, { title });
+async function follow(connection: Connection, conversationId: string, controller: AbortController) {
+  const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events`;
+  let attempts = 0;
+  let finalMessage: Message | undefined;
+
+  while (!controller.signal.aborted && attempts < 30) {
+    let finished = false;
+    try {
+      await agentStream(connection, path, {
+        signal: controller.signal,
+        onEvent(event, data) {
+          if (event === "snapshot") {
+            setLive(conversationId, {
+              messageId: String(data.messageId ?? ""),
+              content: String(data.content ?? ""),
+              thinking: String(data.thinking ?? ""),
+            });
+          } else if (event === "delta") {
+            const current = liveRuns.get(conversationId);
+            if (current) {
+              setLive(conversationId, {
+                ...current,
+                content: current.content + String(data.content ?? ""),
+                thinking: current.thinking + String(data.thinking ?? ""),
+              });
+            }
+          } else if (event === "done") {
+            finalMessage = data.message as Message | undefined;
+            finished = true;
+          } else if (event === "idle") {
+            finished = true;
+          }
+        },
+      });
+    } catch (error) {
+      if (isAbortError(error)) return;
+      if (error instanceof AgentError && error.kind !== "network") return;
+    }
+    if (finished) break;
+    attempts += 1;
+    await sleep(Math.min(1000 * attempts, 5000), controller.signal);
   }
 
-  await runCompletion(input.conversationId, input.endpoint);
+  const settled = finalMessage;
+  if (settled) {
+    await mutate(
+      detailKey(connection.url, conversationId),
+      (current: ConversationDetail | undefined) =>
+        current && {
+          ...current,
+          generating: false,
+          messages: current.messages.map((message) => (message.id === settled.id ? settled : message)),
+        },
+      { revalidate: false },
+    );
+  }
 }
 
-export async function regenerate(conversationId: string, endpoint: string) {
-  if (active.has(conversationId)) return;
-  const messages = await db.messages
-    .where("conversationId")
-    .equals(conversationId)
-    .sortBy("createdAt");
-  const last = messages.at(-1);
-  if (last?.role === "assistant") await db.messages.delete(last.id);
-  await runCompletion(conversationId, endpoint);
+/** 進行中の生成を購読する。すでに購読中なら何もしない。 */
+export function attachToRun(connection: Connection, conversationId: string) {
+  if (controllers.has(conversationId)) return;
+  const controller = new AbortController();
+  controllers.set(conversationId, controller);
+  void follow(connection, conversationId, controller).finally(async () => {
+    controllers.delete(conversationId);
+    setLive(conversationId, undefined);
+    await mutate(detailKey(connection.url, conversationId));
+    await mutate(listKey(connection.url));
+  });
 }
 
-/** タブを閉じるなどで中断された生成中メッセージを「停止」扱いに戻す。 */
-export async function settleOrphanedMessages(conversationId: string) {
-  if (active.has(conversationId)) return;
-  await db.messages
-    .where("conversationId")
-    .equals(conversationId)
-    .filter((message) => message.status === "streaming")
-    .modify({ status: "stopped" });
+export function stopFollowingAll() {
+  controllers.forEach((controller) => controller.abort());
+  controllers.clear();
+  liveRuns.clear();
+  emit();
+}
+
+export async function createConversation(connection: Connection, model: string) {
+  const result = await agentRequest<{ conversation: Conversation }>(connection, "/v1/conversations", {
+    method: "POST",
+    body: { model },
+  });
+  await mutate(listKey(connection.url));
+  return result.conversation;
+}
+
+export async function updateConversation(
+  connection: Connection,
+  conversationId: string,
+  patch: Partial<Pick<Conversation, "title" | "model" | "systemPrompt">>,
+) {
+  await agentRequest(connection, `/v1/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "PATCH",
+    body: patch,
+  });
+  await Promise.all([
+    mutate(detailKey(connection.url, conversationId)),
+    mutate(listKey(connection.url)),
+  ]);
+}
+
+export async function deleteConversation(connection: Connection, conversationId: string) {
+  controllers.get(conversationId)?.abort();
+  controllers.delete(conversationId);
+  setLive(conversationId, undefined);
+  await agentRequest(connection, `/v1/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "DELETE",
+  });
+  await mutate(listKey(connection.url));
+}
+
+export async function sendMessage(connection: Connection, conversationId: string, text: string) {
+  const result = await agentRequest<{ user: Message; assistant: Message }>(
+    connection,
+    `/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+    { method: "POST", body: { text } },
+  );
+  await mutate(
+    detailKey(connection.url, conversationId),
+    (current: ConversationDetail | undefined) =>
+      current && {
+        ...current,
+        generating: true,
+        messages: [...current.messages, result.user, result.assistant],
+      },
+    { revalidate: false },
+  );
+  setLive(conversationId, { messageId: result.assistant.id, content: "", thinking: "" });
+  attachToRun(connection, conversationId);
+  void mutate(listKey(connection.url));
+}
+
+export async function regenerate(connection: Connection, conversationId: string) {
+  const result = await agentRequest<{ assistant: Message }>(
+    connection,
+    `/v1/conversations/${encodeURIComponent(conversationId)}/regenerate`,
+    { method: "POST" },
+  );
+  await mutate(
+    detailKey(connection.url, conversationId),
+    (current: ConversationDetail | undefined) => {
+      if (!current) return current;
+      const last = current.messages.at(-1);
+      const kept = last?.role === "assistant" ? current.messages.slice(0, -1) : current.messages;
+      return { ...current, generating: true, messages: [...kept, result.assistant] };
+    },
+    { revalidate: false },
+  );
+  setLive(conversationId, { messageId: result.assistant.id, content: "", thinking: "" });
+  attachToRun(connection, conversationId);
+}
+
+export async function stopGeneration(connection: Connection, conversationId: string) {
+  await agentRequest(connection, `/v1/conversations/${encodeURIComponent(conversationId)}/stop`, {
+    method: "POST",
+  });
 }
